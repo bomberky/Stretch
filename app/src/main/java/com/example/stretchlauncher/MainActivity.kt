@@ -1,5 +1,8 @@
 package com.example.stretchlauncher
 
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -28,6 +31,7 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -53,13 +57,18 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var gameLaunched = false
     private var errShown = false
     private var dmPatched = false
-    private var autoOn = true
     private var ruLang = true
     private var page = 0
     private var shiftState = 0
     private var lastShiftTap = 0L
     private var lastNoField = 0L
+    private var wasFocus = false
+    private var noFocusCount = 0
+    private var autoOpened = false
+    private var tick = 0
     private val io = Executors.newSingleThreadExecutor()
+    private val bg = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
 
     private val ru = listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
     private val en = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -104,29 +113,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             text = "Полный экран"
             alpha = 0.5f
             setOnClickListener { stretched = !stretched; applyMode() }
+            setOnLongClickListener { showDiag(); true }
         }
         root.addView(btn, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
-
-        val kbBtn = Button(this).apply {
-            text = "Клавиатура"
-            alpha = 0.5f
-            setOnClickListener {
-                kbPanel.visibility =
-                    if (kbPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            }
-            setOnLongClickListener {
-                autoOn = !autoOn
-                toast(if (autoOn) "Автооткрытие клавиатуры: ВКЛ" else "Автооткрытие клавиатуры: ВЫКЛ")
-                true
-            }
-        }
-        val kbLp = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
-        kbLp.topMargin = dp(52)
-        root.addView(kbBtn, kbLp)
 
         kbPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -141,12 +132,17 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         buildKeyboard()
         setContentView(root)
 
-        KbService.onField = {
-            runOnUiThread { if (autoOn) kbPanel.visibility = View.VISIBLE }
-        }
+        KbService.onField = { runOnUiThread { showKb() } }
 
-        surfaceView.setOnTouchListener { v, ev -> forwardTouch(v, ev); true }
+        surfaceView.setOnTouchListener { v, ev ->
+            forwardTouch(v, ev)
+            if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                ui.postDelayed({ tapCheck() }, 350)
+            }
+            true
+        }
         root.post { applyMode() }
+        ui.postDelayed(poller, 1500)
 
         if (!Shizuku.pingBinder()) {
             toast("Запустите Shizuku (беспроводная отладка) и откройте приложение снова")
@@ -312,11 +308,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         f.isClickable = true
         if (k.repeat) {
-            val handler = Handler(Looper.getMainLooper())
             val rep = object : Runnable {
                 override fun run() {
                     k.onClick()
-                    handler.postDelayed(this, 60)
+                    ui.postDelayed(this, 60)
                 }
             }
             f.setOnTouchListener { v, e ->
@@ -324,11 +319,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     MotionEvent.ACTION_DOWN -> {
                         v.isPressed = true
                         k.onClick()
-                        handler.postDelayed(rep, 400)
+                        ui.postDelayed(rep, 400)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         v.isPressed = false
-                        handler.removeCallbacks(rep)
+                        ui.removeCallbacks(rep)
                     }
                 }
                 true
@@ -499,9 +494,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val chev = ImageView(this)
         chev.setImageResource(R.drawable.ic_chevron)
         chev.setPadding(dp(6), dp(4), dp(6), dp(4))
-        chev.setOnClickListener { kbPanel.visibility = View.GONE }
-        val clp = FrameLayout.LayoutParams(dp(40), dp(28), Gravity.START or Gravity.CENTER_VERTICAL)
-        bar.addView(chev, clp)
+        chev.setOnClickListener { hideKb() }
+        bar.addView(chev, FrameLayout.LayoutParams(
+            dp(40), dp(28), Gravity.START or Gravity.CENTER_VERTICAL))
 
         val gl = ImageView(this)
         gl.setImageResource(R.drawable.ic_globe)
@@ -512,17 +507,106 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             page = 0
             buildKeyboard()
         }
-        val glp = FrameLayout.LayoutParams(dp(40), dp(28), Gravity.END or Gravity.CENTER_VERTICAL)
-        bar.addView(gl, glp)
+        bar.addView(gl, FrameLayout.LayoutParams(
+            dp(40), dp(28), Gravity.END or Gravity.CENTER_VERTICAL))
 
         kbPanel.addView(bar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(28)))
     }
-        private fun noField() {
+        // ---------- Автооткрытие ----------
+
+    private fun showKb() {
+        kbPanel.visibility = View.VISIBLE
+        autoOpened = true
+    }
+
+    private fun hideKb() {
+        kbPanel.visibility = View.GONE
+        autoOpened = false
+    }
+
+    private val poller = object : Runnable {
+        override fun run() {
+            tick++
+            bg.execute {
+                val s = KbService.instance
+                if (s == null && tick % 15 == 5) enableAccessibility()
+                val has = try { s?.hasInputFocus() ?: false } catch (e: Throwable) { false }
+                runOnUiThread { onFocusState(has) }
+            }
+            ui.postDelayed(this, 600)
+        }
+    }
+
+    private fun onFocusState(has: Boolean) {
+        if (has) {
+            noFocusCount = 0
+            if (!wasFocus) {
+                wasFocus = true
+                showKb()
+            }
+        } else {
+            noFocusCount++
+            if (noFocusCount >= 3) {
+                wasFocus = false
+                if (autoOpened) hideKb()
+            }
+        }
+    }
+
+    private fun tapCheck() {
+        bg.execute {
+            val has = try { KbService.instance?.hasInputFocus() ?: false } catch (e: Throwable) { false }
+            if (has && kbPanel.visibility != View.VISIBLE) {
+                runOnUiThread { showKb() }
+            }
+        }
+    }
+
+    private fun showDiag() {
+        bg.execute {
+            val sb = StringBuilder()
+            sb.append("displayId=").append(displayId).append('\n')
+            try {
+                val p = shellProcess("settings get secure enabled_accessibility_services")
+                sb.append("enabled=").append(p.inputStream.bufferedReader().readText().trim()).append('\n')
+                p.waitFor()
+            } catch (e: Throwable) {
+                sb.append("shell: ").append(e.cause ?: e).append('\n')
+            }
+            val s = KbService.instance
+            if (s == null) sb.append("service: НЕ подключена\n") else sb.append(s.dump())
+            val text = sb.toString()
+            runOnUiThread {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("diag", text))
+                val tv = TextView(this)
+                tv.text = text
+                tv.textSize = 11f
+                tv.setPadding(32, 32, 32, 32)
+                tv.setTextIsSelectable(true)
+                val sv = ScrollView(this)
+                sv.addView(tv)
+                AlertDialog.Builder(this)
+                    .setTitle("Диагностика (скопировано)")
+                    .setView(sv)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    // ---------- Ввод ----------
+
+    private fun noField() {
         val now = System.currentTimeMillis()
         if (now - lastNoField < 3000) return
         lastNoField = now
-        runOnUiThread { toast("Поле ввода в игре не найдено: нажмите на чат и повторите") }
+        val msg = if (KbService.instance == null)
+            "Служба ввода не запущена. Зажмите «Полный экран» для диагностики"
+        else
+            "Поле ввода в игре не найдено. Зажмите «Полный экран» для диагностики"
+        runOnUiThread { toast(msg) }
     }
 
     private fun typeChar(ch: String) {
@@ -562,7 +646,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (!ok) {
                 try { sendKey(KeyEvent.KEYCODE_ENTER) } catch (e: Throwable) { noField() }
             }
-            runOnUiThread { kbPanel.visibility = View.GONE }
+            runOnUiThread { hideKb() }
         }
     }
 
@@ -573,6 +657,8 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    // ---------- Система ----------
+
     private fun shellProcess(cmd: String): Process {
         val m = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
@@ -582,16 +668,24 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun enableAccessibility() {
-        io.execute {
+        if (!Shizuku.pingBinder()) return
+        bg.execute {
             try {
+                if (KbService.instance != null) return@execute
                 val me = "$packageName/${KbService::class.java.name}"
                 val p1 = shellProcess("settings get secure enabled_accessibility_services")
                 val cur = p1.inputStream.bufferedReader().readText().trim()
                 p1.waitFor()
-                if (!cur.contains(me)) {
-                    val list = if (cur.isEmpty() || cur == "null") me else "$cur:$me"
-                    shellProcess("settings put secure enabled_accessibility_services $list").waitFor()
+                val others = cur.split(":").filter { it.isNotEmpty() && it != "null" && it != me }
+                if (others.isEmpty()) {
+                    shellProcess("settings delete secure enabled_accessibility_services").waitFor()
+                } else {
+                    shellProcess("settings put secure enabled_accessibility_services " +
+                            others.joinToString(":")).waitFor()
                 }
+                Thread.sleep(400)
+                val all = (others + me).joinToString(":")
+                shellProcess("settings put secure enabled_accessibility_services $all").waitFor()
                 shellProcess("settings put secure accessibility_enabled 1").waitFor()
             } catch (e: Throwable) {
                 runOnUiThread { toast("Не удалось включить службу: ${e.cause ?: e}") }
@@ -654,11 +748,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         KbService.onField = null
+        ui.removeCallbacksAndMessages(null)
         virtualDisplay?.release()
         io.shutdown()
+        bg.shutdown()
         super.onDestroy()
     }
 }
-
-    
-    
