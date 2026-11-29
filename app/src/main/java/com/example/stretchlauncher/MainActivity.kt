@@ -29,19 +29,3 @@ const val GAME_PACKAGE = "com.grand.launcher"
 const val VD_W = 1440
 const val VD_H = 1080
 const val VD_DPI = 420
-
-class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
-
-    private lateinit var surfaceView: SurfaceView
-    private lateinit var btn: Button
-    private var virtualDisplay: VirtualDisplay? = null
-    private var displayId = -1
-    private var stretched = false
-    private var gameLaunched = false
-    private var errShown = false
-    private val io = Executors.newSingleThreadExecutor()
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        HiddenApiBypass.addHiddenApiExemptions("")
-                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
