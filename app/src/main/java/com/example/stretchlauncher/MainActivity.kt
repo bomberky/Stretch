@@ -1,5 +1,6 @@
 package com.example.stretchlauncher
 
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Matrix
@@ -11,6 +12,7 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.InputEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -39,6 +41,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var stretched = false
     private var gameLaunched = false
     private var errShown = false
+    private var dmPatched = false
     private val io = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,13 +107,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
-        val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-                (1 shl 6)
-        virtualDisplay = dm.createVirtualDisplay(
-            "StretchVD", VD_W, VD_H, VD_DPI, holder.surface, flags)
-        displayId = virtualDisplay?.display?.displayId ?: -1
+        val shizukuOk = Shizuku.pingBinder() &&
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+        val vd: VirtualDisplay? = if (shizukuOk) {
+            createDisplayShell(holder.surface)
+        } else {
+            val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
+            val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
+                    (1 shl 6)
+            toast("Нет доступа к Shizuku: запущен обычный режим")
+            dm.createVirtualDisplay("StretchVD", VD_W, VD_H, VD_DPI, holder.surface, flags)
+        }
+        virtualDisplay = vd
+        displayId = vd?.display?.displayId ?: -1
         if (!gameLaunched && displayId > 0) {
             gameLaunched = true
             launchGame()
@@ -122,6 +132,52 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         virtualDisplay?.release()
         virtualDisplay = null
+    }
+
+    /** Дисплей с правами shell и своим фокусом (через Shizuku). */
+    private fun createDisplayShell(surface: Surface): VirtualDisplay? {
+        val errors = StringBuilder()
+        try {
+            if (!dmPatched) {
+                val dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal")
+                val dmg = dmgClass.getMethod("getInstance").invoke(null)
+                val f = dmgClass.getDeclaredField("mDm")
+                f.isAccessible = true
+                val stub = Class.forName("android.hardware.display.IDisplayManager\$Stub")
+                val wrapped = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("display"))
+                f.set(dmg, stub.getMethod("asInterface", IBinder::class.java).invoke(null, wrapped))
+                dmPatched = true
+            }
+            val ctor = DisplayManager::class.java.getDeclaredConstructor(Context::class.java)
+            ctor.isAccessible = true
+            val dm = ctor.newInstance(FakeContext(this)) as DisplayManager
+
+            val base = 1 or 8 or (1 shl 6) or (1 shl 8)
+            val trusted = 1 shl 10
+            val ownGroup = 1 shl 11
+            val unlocked = 1 shl 12
+            val ownFocus = 1 shl 14
+            val deviceGroup = 1 shl 15
+            val sets = listOf(
+                base or trusted or ownGroup or unlocked or ownFocus or deviceGroup,
+                base or trusted or unlocked or ownFocus,
+                base or trusted,
+                base
+            )
+            for (flags in sets) {
+                try {
+                    val vd = dm.createVirtualDisplay(
+                        "StretchVD", VD_W, VD_H, VD_DPI, surface, flags)
+                    if (vd != null) return vd
+                } catch (e: Throwable) {
+                    errors.append(e.cause?.message ?: e.message).append(" | ")
+                }
+            }
+        } catch (e: Throwable) {
+            errors.append(e.cause?.message ?: e.message)
+        }
+        toast("Не удалось создать дисплей: $errors")
+        return null
     }
         private fun launchGame() {
         val comp = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
@@ -185,4 +241,3 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 }
-
