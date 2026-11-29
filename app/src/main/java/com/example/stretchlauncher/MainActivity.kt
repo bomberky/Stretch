@@ -1,19 +1,23 @@
 package com.example.stretchlauncher
 
-import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputEvent
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -22,7 +26,8 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
-import android.widget.ScrollView
+import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -41,14 +46,33 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
     private lateinit var btn: Button
+    private lateinit var kbPanel: LinearLayout
     private var virtualDisplay: VirtualDisplay? = null
     private var displayId = -1
     private var stretched = false
     private var gameLaunched = false
     private var errShown = false
     private var dmPatched = false
-    private var imePolicy = 0
+    private var autoOn = true
+    private var ruLang = true
+    private var page = 0
+    private var shiftState = 0
+    private var lastShiftTap = 0L
+    private var lastNoField = 0L
     private val io = Executors.newSingleThreadExecutor()
+
+    private val ru = listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
+    private val en = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
+
+    private val cBg = Color.rgb(31, 32, 37)
+    private val cKey = Color.rgb(58, 59, 64)
+    private val cSpecial = Color.rgb(63, 68, 88)
+    private val cPressed = Color.rgb(88, 90, 108)
+    private val cText = Color.rgb(227, 228, 234)
+    private val cHint = Color.rgb(190, 192, 200)
+    private val cLock = Color.rgb(138, 180, 248)
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,20 +109,41 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
 
-        val kb = Button(this).apply {
+        val kbBtn = Button(this).apply {
             text = "Клавиатура"
             alpha = 0.5f
             setOnClickListener {
-                imePolicy = if (imePolicy == 0) 1 else 0
-                setImePolicy(imePolicy)
-                toast(if (imePolicy == 0) "Клавиатура: внутри игры" else "Клавиатура: поверх экрана")
+                kbPanel.visibility =
+                    if (kbPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
-            setOnLongClickListener { dumpIme(); true }
+            setOnLongClickListener {
+                autoOn = !autoOn
+                toast(if (autoOn) "Автооткрытие клавиатуры: ВКЛ" else "Автооткрытие клавиатуры: ВЫКЛ")
+                true
+            }
         }
-        root.addView(kb, FrameLayout.LayoutParams(
+        val kbLp = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+        kbLp.topMargin = dp(52)
+        root.addView(kbBtn, kbLp)
+
+        kbPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(cBg)
+            setPadding(dp(36), dp(4), dp(36), 0)
+            visibility = View.GONE
+            isClickable = true
+        }
+        root.addView(kbPanel, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+        buildKeyboard()
         setContentView(root)
+
+        KbService.onField = {
+            runOnUiThread { if (autoOn) kbPanel.visibility = View.VISIBLE }
+        }
 
         surfaceView.setOnTouchListener { v, ev -> forwardTouch(v, ev); true }
         root.post { applyMode() }
@@ -130,6 +175,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val shizukuOk = Shizuku.pingBinder() &&
                 Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         val vd: VirtualDisplay? = if (shizukuOk) {
+            enableAccessibility()
             createDisplayShell(holder.surface)
         } else {
             val dm = getSystemService(DISPLAY_SERVICE) as DisplayManager
@@ -143,7 +189,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         displayId = vd?.display?.displayId ?: -1
         if (!gameLaunched && displayId > 0) {
             gameLaunched = true
-            setImePolicy(imePolicy)
             launchGame()
         }
     }
@@ -202,20 +247,329 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         toast("Не удалось создать дисплей: $errors")
         return null
     }
-        private fun setImePolicy(policy: Int) {
-        if (displayId <= 0) return
-        io.execute {
-            try {
-                val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("window"))
-                val stub = Class.forName("android.view.IWindowManager\$Stub")
-                val wm = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
-                Class.forName("android.view.IWindowManager")
-                    .getMethod("setDisplayImePolicy",
-                        Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                    .invoke(wm, displayId, policy)
-            } catch (e: Throwable) {
-                runOnUiThread { toast("Ошибка клавиатуры: ${e.cause ?: e}") }
+        private class K(
+        val label: String = "",
+        val icon: Int = 0,
+        val w: Float = 1f,
+        val special: Boolean = false,
+        val pill: Boolean = false,
+        val hint: String = "",
+        val spacer: Boolean = false,
+        val tint: Int = 0,
+        val repeat: Boolean = false,
+        val onLong: (() -> Unit)? = null,
+        val onClick: () -> Unit = {}
+    )
+
+    private fun keyBg(color: Int, radiusDp: Int): StateListDrawable {
+        val normal = GradientDrawable()
+        normal.setColor(color)
+        normal.cornerRadius = dp(radiusDp).toFloat()
+        val pressed = GradientDrawable()
+        pressed.setColor(cPressed)
+        pressed.cornerRadius = dp(radiusDp).toFloat()
+        val sl = StateListDrawable()
+        sl.addState(intArrayOf(android.R.attr.state_pressed), pressed)
+        sl.addState(intArrayOf(), normal)
+        return sl
+    }
+
+    private fun buildKey(k: K): View {
+        val f = FrameLayout(this)
+        val lp = LinearLayout.LayoutParams(0, dp(36), k.w)
+        lp.setMargins(dp(2), dp(3), dp(2), dp(3))
+        f.layoutParams = lp
+        if (k.spacer) return f
+        f.background = keyBg(if (k.special) cSpecial else cKey, if (k.pill) 18 else 7)
+
+        if (k.icon != 0) {
+            val iv = ImageView(this)
+            iv.setImageResource(k.icon)
+            if (k.tint != 0) iv.setColorFilter(k.tint)
+            f.addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        } else {
+            val tv = TextView(this)
+            tv.text = k.label
+            tv.setTextColor(cText)
+            tv.textSize = if (k.label.length > 2) 14f else 20f
+            tv.gravity = Gravity.CENTER
+            f.addView(tv, FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+
+        if (k.hint.isNotEmpty()) {
+            val h = TextView(this)
+            h.text = k.hint
+            h.textSize = 10f
+            h.setTextColor(cHint)
+            val hlp = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END)
+            hlp.setMargins(0, dp(1), dp(5), 0)
+            f.addView(h, hlp)
+        }
+
+        f.isClickable = true
+        if (k.repeat) {
+            val handler = Handler(Looper.getMainLooper())
+            val rep = object : Runnable {
+                override fun run() {
+                    k.onClick()
+                    handler.postDelayed(this, 60)
+                }
             }
+            f.setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        k.onClick()
+                        handler.postDelayed(rep, 400)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        handler.removeCallbacks(rep)
+                    }
+                }
+                true
+            }
+        } else {
+            f.setOnClickListener { k.onClick() }
+            val lg = k.onLong
+            if (lg != null) f.setOnLongClickListener { lg(); true }
+        }
+        return f
+    }
+
+    private fun rowOf(vararg ks: K) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        ks.forEach { row.addView(buildKey(it)) }
+        kbPanel.addView(row, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun symKeys(s: String): Array<K> =
+        s.map { c -> K(label = c.toString(), onClick = { typeChar(c.toString()) }) }.toTypedArray()
+
+    private fun cs(s: String) = if (shiftState > 0) s.uppercase() else s
+
+    private fun letterKey(c: String, hint: String, w: Float): K {
+        val extra = if (ruLang) mapOf("е" to "ё", "ь" to "ъ")[c] else null
+        return K(
+            label = cs(c),
+            w = w,
+            hint = hint,
+            onLong = {
+                val x = extra ?: hint
+                if (x.isNotEmpty()) typeChar(cs(x))
+            },
+            onClick = {
+                typeChar(cs(c))
+                if (shiftState == 1) {
+                    shiftState = 0
+                    buildKeyboard()
+                }
+            }
+        )
+    }
+
+    private fun backspaceKey() = K(
+        icon = R.drawable.ic_backspace,
+        w = 1.5f,
+        special = true,
+        repeat = true,
+        onClick = { doBackspace() }
+    )
+
+    private fun enterKey() = K(
+        icon = R.drawable.ic_enter,
+        w = 1.5f,
+        special = true,
+        pill = true,
+        onClick = { doEnter() }
+    )
+
+    private fun spaceLabel() = if (ruLang) "Русский" else "QWERTY"
+        private fun buildKeyboard() {
+        kbPanel.removeAllViews()
+        when (page) {
+            0 -> buildLetters()
+            1 -> buildSym1()
+            else -> buildSym2()
+        }
+        buildBottomBar()
+    }
+
+    private fun buildLetters() {
+        val rows = if (ruLang) ru else en
+        val digits = "1234567890"
+
+        rowOf(*rows[0].mapIndexed { i, c ->
+            letterKey(c.toString(), if (i < 10) digits[i].toString() else "", 1f)
+        }.toTypedArray())
+
+        if (ruLang) {
+            rowOf(*rows[1].map { letterKey(it.toString(), "", 1f) }.toTypedArray())
+        } else {
+            val list = mutableListOf(K(spacer = true, w = 0.5f))
+            rows[1].forEach { list.add(letterKey(it.toString(), "", 1f)) }
+            list.add(K(spacer = true, w = 0.5f))
+            rowOf(*list.toTypedArray())
+        }
+
+        val sw = if (ruLang) 1.2f else 1.5f
+        val lw = if (ruLang) 0.95f else 1f
+        val third = mutableListOf<K>()
+        third.add(K(
+            icon = if (shiftState == 0) R.drawable.ic_shift else R.drawable.ic_shift_filled,
+            w = sw,
+            special = true,
+            tint = if (shiftState == 2) cLock else 0,
+            onClick = {
+                val now = SystemClock.uptimeMillis()
+                shiftState = if (shiftState == 2) 0
+                else if (shiftState == 1 && now - lastShiftTap < 400) 2
+                else if (shiftState == 1) 0
+                else 1
+                lastShiftTap = now
+                buildKeyboard()
+            }
+        ))
+        rows[2].forEach { third.add(letterKey(it.toString(), "", lw)) }
+        third.add(K(
+            icon = R.drawable.ic_backspace,
+            w = sw,
+            special = true,
+            repeat = true,
+            onClick = { doBackspace() }
+        ))
+        rowOf(*third.toTypedArray())
+
+        rowOf(
+            K(label = "?123", w = 1.5f, special = true, pill = true,
+                onClick = { page = 1; buildKeyboard() }),
+            K(label = ",", special = true, onClick = { typeChar(",") }),
+            K(icon = R.drawable.ic_globe,
+                onClick = { ruLang = !ruLang; shiftState = 0; buildKeyboard() }),
+            K(label = spaceLabel(), w = 4.2f, onClick = { typeChar(" ") }),
+            K(label = ".", special = true, onClick = { typeChar(".") }),
+            enterKey()
+        )
+    }
+
+    private fun symBottomRow() {
+        rowOf(
+            K(label = "ABC", w = 1.5f, special = true, pill = true,
+                onClick = { page = 0; buildKeyboard() }),
+            K(label = ",", special = true, onClick = { typeChar(",") }),
+            K(label = spaceLabel(), w = 5.2f, onClick = { typeChar(" ") }),
+            K(label = ".", special = true, onClick = { typeChar(".") }),
+            enterKey()
+        )
+    }
+
+    private fun buildSym1() {
+        rowOf(*symKeys("1234567890"))
+        rowOf(*symKeys("@#\$_&-+()/"))
+        rowOf(
+            K(label = "=\\<", w = 1.5f, special = true,
+                onClick = { page = 2; buildKeyboard() }),
+            *symKeys("*\"':;!?"),
+            backspaceKey()
+        )
+        symBottomRow()
+    }
+
+    private fun buildSym2() {
+        rowOf(*symKeys("~`|•√π÷×<>"))
+        rowOf(*symKeys("£¢€¥^°={}\\"))
+        rowOf(
+            K(label = "?123", w = 1.5f, special = true,
+                onClick = { page = 1; buildKeyboard() }),
+            *symKeys("%©®™✓[]"),
+            backspaceKey()
+        )
+        symBottomRow()
+    }
+
+    private fun buildBottomBar() {
+        val bar = FrameLayout(this)
+        val chev = ImageView(this)
+        chev.setImageResource(R.drawable.ic_chevron)
+        chev.setPadding(dp(6), dp(4), dp(6), dp(4))
+        chev.setOnClickListener { kbPanel.visibility = View.GONE }
+        val clp = FrameLayout.LayoutParams(dp(40), dp(28), Gravity.START or Gravity.CENTER_VERTICAL)
+        bar.addView(chev, clp)
+
+        val gl = ImageView(this)
+        gl.setImageResource(R.drawable.ic_globe)
+        gl.setPadding(dp(6), dp(4), dp(6), dp(4))
+        gl.setOnClickListener {
+            ruLang = !ruLang
+            shiftState = 0
+            page = 0
+            buildKeyboard()
+        }
+        val glp = FrameLayout.LayoutParams(dp(40), dp(28), Gravity.END or Gravity.CENTER_VERTICAL)
+        bar.addView(gl, glp)
+
+        kbPanel.addView(bar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(28)))
+    }
+        private fun noField() {
+        val now = System.currentTimeMillis()
+        if (now - lastNoField < 3000) return
+        lastNoField = now
+        runOnUiThread { toast("Поле ввода в игре не найдено: нажмите на чат и повторите") }
+    }
+
+    private fun typeChar(ch: String) {
+        io.execute {
+            val ok = KbService.instance?.typeText(ch) ?: false
+            if (!ok && !injectChar(ch)) noField()
+        }
+    }
+
+    private fun injectChar(ch: String): Boolean {
+        return try {
+            val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
+            val evs = kcm.getEvents(ch.toCharArray())
+            if (evs == null) {
+                false
+            } else {
+                evs.forEach { inject(it) }
+                true
+            }
+        } catch (e: Throwable) {
+            false
+        }
+    }
+
+    private fun doBackspace() {
+        io.execute {
+            val ok = KbService.instance?.backspace() ?: false
+            if (!ok) {
+                try { sendKey(KeyEvent.KEYCODE_DEL) } catch (e: Throwable) { noField() }
+            }
+        }
+    }
+
+    private fun doEnter() {
+        io.execute {
+            val ok = KbService.instance?.enter() ?: false
+            if (!ok) {
+                try { sendKey(KeyEvent.KEYCODE_ENTER) } catch (e: Throwable) { noField() }
+            }
+            runOnUiThread { kbPanel.visibility = View.GONE }
+        }
+    }
+
+    private fun sendKey(code: Int) {
+        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+            val now = SystemClock.uptimeMillis()
+            inject(KeyEvent(now, now, action, code, 0))
         }
     }
 
@@ -227,37 +581,24 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         return m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
     }
 
-        private fun dumpIme() {
+    private fun enableAccessibility() {
         io.execute {
-            val text = try {
-                val cmd = "dumpsys input_method | grep -E 'mCurFocusedWindow|mInputShown|mCurId|mShowRequested|mCurTokenDisplayId|mVisibleBound|mCurClient'; " +
-                        "echo ---; dumpsys window displays | grep -iE 'imePolicy|mCurrentFocus|mFocusedApp|Display: mDisplayId'"
-                val p = shellProcess(cmd)
-                val lines = p.inputStream.bufferedReader().readLines()
-                p.waitFor()
-                "displayId=$displayId policy=$imePolicy\n" +
-                        lines.take(60).joinToString("\n") { it.trim() }
+            try {
+                val me = "$packageName/${KbService::class.java.name}"
+                val p1 = shellProcess("settings get secure enabled_accessibility_services")
+                val cur = p1.inputStream.bufferedReader().readText().trim()
+                p1.waitFor()
+                if (!cur.contains(me)) {
+                    val list = if (cur.isEmpty() || cur == "null") me else "$cur:$me"
+                    shellProcess("settings put secure enabled_accessibility_services $list").waitFor()
+                }
+                shellProcess("settings put secure accessibility_enabled 1").waitFor()
             } catch (e: Throwable) {
-                "Ошибка: ${e.cause ?: e}"
-            }
-            runOnUiThread {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("ime", text))
-                val tv = TextView(this)
-                tv.text = text
-                tv.textSize = 11f
-                tv.setPadding(32, 32, 32, 32)
-                tv.setTextIsSelectable(true)
-                val sv = ScrollView(this)
-                sv.addView(tv)
-                AlertDialog.Builder(this)
-                    .setTitle("Диагностика (скопировано)")
-                    .setView(sv)
-                    .setPositiveButton("OK", null)
-                    .show()
+                runOnUiThread { toast("Не удалось включить службу: ${e.cause ?: e}") }
             }
         }
-        }
+    }
+
     private fun launchGame() {
         val comp = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
             ?.component?.flattenToShortString()
@@ -267,10 +608,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         io.execute {
             try {
-                val p = shellProcess("am start --display $displayId -n $comp")
-                p.waitFor()
-                Thread.sleep(1500)
-                setImePolicy(imePolicy)
+                shellProcess("am start --display $displayId -n $comp").waitFor()
             } catch (e: Throwable) {
                 runOnUiThread { toast("Не удалось запустить игру: ${e.message}") }
             }
@@ -283,6 +621,14 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
     }
 
+    private fun inject(ev: InputEvent) {
+        InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+            .invoke(ev, displayId)
+        inputManager.javaClass.getMethod(
+            "injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+            .invoke(inputManager, ev, 0)
+    }
+
     private fun forwardTouch(v: View, ev: MotionEvent) {
         if (displayId <= 0 || v.width == 0) return
         val matrix = Matrix().apply {
@@ -292,11 +638,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         copy.transform(matrix)
         io.execute {
             try {
-                MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-                    .invoke(copy, displayId)
-                inputManager.javaClass.getMethod(
-                    "injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
-                    .invoke(inputManager, copy, 0)
+                inject(copy)
             } catch (e: Throwable) {
                 if (!errShown) {
                     errShown = true
@@ -311,8 +653,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     override fun onDestroy() {
+        KbService.onField = null
         virtualDisplay?.release()
         io.shutdown()
         super.onDestroy()
     }
 }
+
+    
+    
