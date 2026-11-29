@@ -43,6 +43,16 @@ class KbService : AccessibilityService() {
         onField?.invoke()
     }
 
+    private fun scan(n: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
+        if (n == null || depth > 14) return null
+        if (n.isEditable && n.isFocused) return n
+        for (i in 0 until n.childCount) {
+            val r = scan(n.getChild(i), depth + 1)
+            if (r != null) return r
+        }
+        return null
+    }
+
     private fun focusedField(): AccessibilityNodeInfo? {
         if (Build.VERSION.SDK_INT >= 30) {
             val all = windowsOnAllDisplays
@@ -52,13 +62,19 @@ class KbService : AccessibilityService() {
                     if (root.packageName?.toString() != GAME_PACKAGE) continue
                     val n = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                     if (n != null) return n
+                    val s = scan(root, 0)
+                    if (s != null) return s
                 }
             }
         }
         return rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
     }
 
-    private fun currentText(node: AccessibilityNodeInfo): String {
+    fun hasInputFocus(): Boolean {
+        val n = focusedField() ?: return false
+        return n.isEditable || n.className?.toString()?.contains("EditText") == true
+    }
+        private fun currentText(node: AccessibilityNodeInfo): String {
         val now = System.currentTimeMillis()
         val p = pending
         if (p != null && now - pendingTime < 800) return p
@@ -102,5 +118,41 @@ class KbService : AccessibilityService() {
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return false
+    }
+
+    fun dump(): String {
+        val sb = StringBuilder("service: подключена, sdk=${Build.VERSION.SDK_INT}\n")
+        if (Build.VERSION.SDK_INT >= 30) {
+            val all = windowsOnAllDisplays
+            sb.append("displays: ").append(all.size()).append('\n')
+            for (i in 0 until all.size()) {
+                val d = all.keyAt(i)
+                for (w in all.valueAt(i)) {
+                    val r = w.root
+                    sb.append("d").append(d).append(" ").append(r?.packageName)
+                        .append(" type=").append(w.type).append('\n')
+                    if (r?.packageName?.toString() == GAME_PACKAGE) {
+                        val cnt = intArrayOf(0)
+                        dumpNode(r, 0, sb, cnt)
+                    }
+                }
+            }
+        } else {
+            sb.append("sdk < 30: окна других дисплеев недоступны\n")
+        }
+        return sb.toString()
+    }
+
+    private fun dumpNode(n: AccessibilityNodeInfo?, depth: Int, sb: StringBuilder, cnt: IntArray) {
+        if (n == null || depth > 12 || cnt[0] > 70) return
+        cnt[0]++
+        val cls = n.className?.toString()?.substringAfterLast('.') ?: "?"
+        val txt = n.text?.toString()?.take(18) ?: ""
+        sb.append(" ".repeat(depth)).append(cls)
+            .append(if (n.isEditable) " [edit]" else "")
+            .append(if (n.isFocused) " [focus]" else "")
+            .append(if (txt.isNotEmpty()) " \"$txt\"" else "")
+            .append('\n')
+        for (i in 0 until n.childCount) dumpNode(n.getChild(i), depth + 1, sb, cnt)
     }
 }
