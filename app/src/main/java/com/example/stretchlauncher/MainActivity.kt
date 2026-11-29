@@ -227,16 +227,16 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         return m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
     }
 
-    private fun dumpIme() {
+        private fun dumpIme() {
         io.execute {
             val text = try {
-                val p = shellProcess("dumpsys input_method")
+                val cmd = "dumpsys input_method | grep -E 'mCurFocusedWindow|mInputShown|mCurId|mShowRequested|mCurTokenDisplayId|mVisibleBound|mCurClient'; " +
+                        "echo ---; dumpsys window displays | grep -iE 'imePolicy|mCurrentFocus|mFocusedApp|Display: mDisplayId'"
+                val p = shellProcess(cmd)
                 val lines = p.inputStream.bufferedReader().readLines()
                 p.waitFor()
-                val keys = listOf("mInputShown", "mCurFocusedWindow", "DisplayId",
-                    "mCurId", "mShowRequested", "mVisibleBound")
-                val f = lines.filter { l -> keys.any { l.contains(it) } }.take(40)
-                "displayId=$displayId policy=$imePolicy\n" + f.joinToString("\n") { it.trim() }
+                "displayId=$displayId policy=$imePolicy\n" +
+                        lines.take(60).joinToString("\n") { it.trim() }
             } catch (e: Throwable) {
                 "Ошибка: ${e.cause ?: e}"
             }
@@ -257,8 +257,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     .show()
             }
         }
-    }
-
+        }
     private fun launchGame() {
         val comp = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
             ?.component?.flattenToShortString()
