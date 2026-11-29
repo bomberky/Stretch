@@ -1,5 +1,8 @@
 package com.example.stretchlauncher
 
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -19,6 +22,8 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.lsposed.hiddenapibypass.HiddenApiBypass
@@ -42,7 +47,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var gameLaunched = false
     private var errShown = false
     private var dmPatched = false
-    private var imeLocal = true
+    private var imePolicy = 0
     private val io = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,10 +89,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             text = "Клавиатура"
             alpha = 0.5f
             setOnClickListener {
-                imeLocal = !imeLocal
-                setImePolicy(if (imeLocal) 0 else 1)
-                toast(if (imeLocal) "Клавиатура: внутри игры" else "Клавиатура: поверх экрана")
+                imePolicy = if (imePolicy == 0) 1 else 0
+                setImePolicy(imePolicy)
+                toast(if (imePolicy == 0) "Клавиатура: внутри игры" else "Клавиатура: поверх экрана")
             }
+            setOnLongClickListener { dumpIme(); true }
         }
         root.addView(kb, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -137,7 +143,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         displayId = vd?.display?.displayId ?: -1
         if (!gameLaunched && displayId > 0) {
             gameLaunched = true
-            setImePolicy(0)
+            setImePolicy(imePolicy)
             launchGame()
         }
     }
@@ -213,6 +219,46 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun shellProcess(cmd: String): Process {
+        val m = Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java, Array<String>::class.java, String::class.java)
+        m.isAccessible = true
+        return m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+    }
+
+    private fun dumpIme() {
+        io.execute {
+            val text = try {
+                val p = shellProcess("dumpsys input_method")
+                val lines = p.inputStream.bufferedReader().readLines()
+                p.waitFor()
+                val keys = listOf("mInputShown", "mCurFocusedWindow", "DisplayId",
+                    "mCurId", "mShowRequested", "mVisibleBound")
+                val f = lines.filter { l -> keys.any { l.contains(it) } }.take(40)
+                "displayId=$displayId policy=$imePolicy\n" + f.joinToString("\n") { it.trim() }
+            } catch (e: Throwable) {
+                "Ошибка: ${e.cause ?: e}"
+            }
+            runOnUiThread {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("ime", text))
+                val tv = TextView(this)
+                tv.text = text
+                tv.textSize = 11f
+                tv.setPadding(32, 32, 32, 32)
+                tv.setTextIsSelectable(true)
+                val sv = ScrollView(this)
+                sv.addView(tv)
+                AlertDialog.Builder(this)
+                    .setTitle("Диагностика (скопировано)")
+                    .setView(sv)
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
     private fun launchGame() {
         val comp = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
             ?.component?.flattenToShortString()
@@ -222,14 +268,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         io.execute {
             try {
-                val m = Shizuku::class.java.getDeclaredMethod(
-                    "newProcess",
-                    Array<String>::class.java, Array<String>::class.java, String::class.java)
-                m.isAccessible = true
-                val p = m.invoke(null,
-                    arrayOf("sh", "-c", "am start --display $displayId -n $comp"),
-                    null, null) as Process
+                val p = shellProcess("am start --display $displayId -n $comp")
                 p.waitFor()
+                Thread.sleep(1500)
+                setImePolicy(imePolicy)
             } catch (e: Throwable) {
                 runOnUiThread { toast("Не удалось запустить игру: ${e.message}") }
             }
