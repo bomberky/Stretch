@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var gameLaunched = false
     private var errShown = false
     private var dmPatched = false
+    private var imeLocal = true
     private val io = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -78,6 +79,19 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         root.addView(btn, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END))
+
+        val kb = Button(this).apply {
+            text = "Клавиатура"
+            alpha = 0.5f
+            setOnClickListener {
+                imeLocal = !imeLocal
+                setImePolicy(if (imeLocal) 0 else 1)
+                toast(if (imeLocal) "Клавиатура: внутри игры" else "Клавиатура: поверх экрана")
+            }
+        }
+        root.addView(kb, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
         setContentView(root)
 
         surfaceView.setOnTouchListener { v, ev -> forwardTouch(v, ev); true }
@@ -123,6 +137,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         displayId = vd?.display?.displayId ?: -1
         if (!gameLaunched && displayId > 0) {
             gameLaunched = true
+            setImePolicy(0)
             launchGame()
         }
     }
@@ -134,7 +149,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         virtualDisplay = null
     }
 
-    /** Дисплей с правами shell и своим фокусом (через Shizuku). */
     private fun createDisplayShell(surface: Surface): VirtualDisplay? {
         val errors = StringBuilder()
         try {
@@ -179,7 +193,24 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         toast("Не удалось создать дисплей: $errors")
         return null
     }
-        private fun launchGame() {
+        private fun setImePolicy(policy: Int) {
+        if (displayId <= 0) return
+        io.execute {
+            try {
+                val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("window"))
+                val stub = Class.forName("android.view.IWindowManager\$Stub")
+                val wm = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
+                Class.forName("android.view.IWindowManager")
+                    .getMethod("setDisplayImePolicy",
+                        Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                    .invoke(wm, displayId, policy)
+            } catch (e: Throwable) {
+                runOnUiThread { toast("Ошибка клавиатуры: ${e.cause ?: e}") }
+            }
+        }
+    }
+
+    private fun launchGame() {
         val comp = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
             ?.component?.flattenToShortString()
         if (comp == null) {
@@ -241,3 +272,5 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 }
+    
+    
