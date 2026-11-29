@@ -44,4 +44,4 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         HiddenApiBypass.addHiddenApiExemptions("")
-        window.addFlags(WindowManager.LayoutParams.FLA
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
