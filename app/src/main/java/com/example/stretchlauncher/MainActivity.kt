@@ -1,8 +1,5 @@
 package com.example.stretchlauncher
 
-import android.app.AlertDialog
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -12,10 +9,8 @@ import android.hardware.display.VirtualDisplay
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.SystemClock
 import android.view.Gravity
 import android.view.InputEvent
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -23,7 +18,6 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -98,15 +92,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         root.addView(kb, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END))
-
-        val inp = Button(this).apply {
-            text = "Ввод"
-            alpha = 0.5f
-            setOnClickListener { showTextDialog() }
-        }
-        root.addView(inp, FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
         setContentView(root)
 
         surfaceView.setOnTouchListener { v, ev -> forwardTouch(v, ev); true }
@@ -182,12 +167,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val dm = ctor.newInstance(FakeContext(this)) as DisplayManager
 
             val base = 1 or 8 or (1 shl 6) or (1 shl 8)
+            val decor = 1 shl 9
             val trusted = 1 shl 10
             val ownGroup = 1 shl 11
             val unlocked = 1 shl 12
             val ownFocus = 1 shl 14
             val deviceGroup = 1 shl 15
             val sets = listOf(
+                base or trusted or ownGroup or unlocked or ownFocus or deviceGroup or decor,
+                base or trusted or unlocked or ownFocus or decor,
                 base or trusted or ownGroup or unlocked or ownFocus or deviceGroup,
                 base or trusted or unlocked or ownFocus,
                 base or trusted,
@@ -254,14 +242,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
     }
 
-    private fun inject(ev: InputEvent) {
-        InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-            .invoke(ev, displayId)
-        inputManager.javaClass.getMethod(
-            "injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
-            .invoke(inputManager, ev, 0)
-    }
-
     private fun forwardTouch(v: View, ev: MotionEvent) {
         if (displayId <= 0 || v.width == 0) return
         val matrix = Matrix().apply {
@@ -271,7 +251,11 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         copy.transform(matrix)
         io.execute {
             try {
-                inject(copy)
+                MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+                    .invoke(copy, displayId)
+                inputManager.javaClass.getMethod(
+                    "injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
+                    .invoke(inputManager, copy, 0)
             } catch (e: Throwable) {
                 if (!errShown) {
                     errShown = true
@@ -280,47 +264,6 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             } finally {
                 copy.recycle()
             }
-        }
-    }
-
-    private fun showTextDialog() {
-        val et = EditText(this)
-        et.hint = "Текст для игры"
-        et.setSingleLine()
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Ввод в игру")
-            .setView(et)
-            .setPositiveButton("Отправить + Enter") { _, _ -> sendText(et.text.toString(), true) }
-            .setNeutralButton("Только вставить") { _, _ -> sendText(et.text.toString(), false) }
-            .setNegativeButton("Отмена", null)
-            .create()
-        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
-        dialog.show()
-        et.requestFocus()
-    }
-
-    private fun sendText(text: String, enter: Boolean) {
-        if (displayId <= 0 || text.isEmpty()) return
-        val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("t", text))
-        io.execute {
-            try {
-                Thread.sleep(200)
-                sendKey(KeyEvent.KEYCODE_PASTE)
-                if (enter) {
-                    Thread.sleep(150)
-                    sendKey(KeyEvent.KEYCODE_ENTER)
-                }
-            } catch (e: Throwable) {
-                runOnUiThread { toast("Ошибка ввода: ${e.cause ?: e}") }
-            }
-        }
-    }
-
-    private fun sendKey(code: Int) {
-        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val now = SystemClock.uptimeMillis()
-            inject(KeyEvent(now, now, action, code, 0))
         }
     }
 
