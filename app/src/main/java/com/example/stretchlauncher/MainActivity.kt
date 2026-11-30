@@ -763,7 +763,15 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         io.execute {
             try {
-                shellProcess("am start --display $displayId -n $comp").waitFor()
+                shellProcess("am force-stop $GAME_PACKAGE").waitFor()
+                Thread.sleep(700)
+                val p = shellProcess("am start --display $displayId -n $comp 2>&1")
+                val out = p.inputStream.bufferedReader().readText().trim()
+                p.waitFor()
+                if (out.contains("Error", ignoreCase = true) ||
+                    out.contains("Exception", ignoreCase = true)) {
+                    runOnUiThread { toast("Игра не запустилась на дисплее: ${out.take(160)}") }
+                }
             } catch (e: Throwable) {
                 runOnUiThread { toast("Не удалось запустить игру: ${e.message}") }
             }
