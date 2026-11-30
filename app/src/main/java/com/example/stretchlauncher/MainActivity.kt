@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
     private val bg = Executors.newSingleThreadExecutor()
+    private val kbx = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
 
     private val ru = listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
@@ -348,9 +349,31 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 true
             }
         } else {
-            f.setOnClickListener { k.onClick() }
-            val lg = k.onLong
-            if (lg != null) f.setOnLongClickListener { lg(); true }
+            val state = booleanArrayOf(false)
+            val longRun = Runnable {
+                state[0] = true
+                k.onLong?.invoke()
+            }
+            f.setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        state[0] = false
+                        if (k.onLong != null) ui.postDelayed(longRun, 350)
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        v.isPressed = false
+                        ui.removeCallbacks(longRun)
+                        val inside = e.x >= 0 && e.y >= 0 && e.x <= v.width && e.y <= v.height
+                        if (!state[0] && inside) k.onClick()
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        ui.removeCallbacks(longRun)
+                    }
+                }
+                true
+            }
         }
         return f
     }
@@ -648,7 +671,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun typeChar(ch: String) {
-        io.execute {
+        kbx.execute {
             val ok = KbService.instance?.typeText(ch) ?: false
             if (!ok && !injectChar(ch)) noField()
         }
@@ -670,7 +693,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun doBackspace() {
-        io.execute {
+        kbx.execute {
             val ok = KbService.instance?.backspace() ?: false
             if (!ok) {
                 try { sendKey(KeyEvent.KEYCODE_DEL) } catch (e: Throwable) { noField() }
@@ -679,7 +702,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun doEnter() {
-        io.execute {
+        kbx.execute {
             val ok = KbService.instance?.enter() ?: false
             if (!ok) {
                 try { sendKey(KeyEvent.KEYCODE_ENTER) } catch (e: Throwable) { noField() }
@@ -816,6 +839,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         virtualDisplay?.release()
         io.shutdown()
         bg.shutdown()
+        kbx.shutdown()
         super.onDestroy()
     }
 }

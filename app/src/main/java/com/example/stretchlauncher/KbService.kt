@@ -4,9 +4,12 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import java.util.concurrent.atomic.AtomicBoolean
 
 class KbService : AccessibilityService() {
 
@@ -16,16 +19,28 @@ class KbService : AccessibilityService() {
         @Volatile var vdId = -1
     }
 
+    private val lock = Any()
     private var lastTrigger = 0L
-    private var pending: String? = null
-    private var pendingTime = 0L
+    private var buffer: String? = null
+    private var node: AccessibilityNodeInfo? = null
+    private var lastTypeTime = 0L
+    private var dirty = false
+    private val flushQueued = AtomicBoolean(false)
+    private var thread: HandlerThread? = null
+    private var worker: Handler? = null
+    private val flushRunnable = Runnable { flush() }
 
     override fun onServiceConnected() {
         instance = this
+        val t = HandlerThread("kbflush")
+        t.start()
+        thread = t
+        worker = Handler(t.looper)
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
+        thread?.quit()
         return super.onUnbind(intent)
     }
 
@@ -41,9 +56,15 @@ class KbService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastTrigger < 1000) return
         lastTrigger = now
-        pending = null
+        synchronized(lock) {
+            buffer = null
+            node = null
+            dirty = false
+        }
         onField?.invoke()
     }
+
+    // ---------- Поиск поля ----------
 
     private fun vdWindows(): List<AccessibilityWindowInfo> {
         val out = ArrayList<AccessibilityWindowInfo>()
@@ -84,51 +105,118 @@ class KbService : AccessibilityService() {
         val n = focusedField() ?: return false
         return n.isEditable || n.className?.toString()?.contains("EditText") == true
     }
-        private fun currentText(node: AccessibilityNodeInfo): String {
-        val now = System.currentTimeMillis()
-        val p = pending
-        if (p != null && now - pendingTime < 800) return p
-        if (Build.VERSION.SDK_INT >= 26 && node.isShowingHintText) return ""
-        return node.text?.toString() ?: ""
+
+    // ---------- Быстрый ввод через локальный буфер ----------
+
+    private fun readText(n: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= 26 && n.isShowingHintText) return ""
+        return n.text?.toString() ?: ""
     }
 
-    private fun setNodeText(node: AccessibilityNodeInfo, text: String): Boolean {
+    private fun ensureBuffer(): Boolean {
+        val now = System.currentTimeMillis()
+        if (buffer != null && node != null && now - lastTypeTime < 4000) {
+            lastTypeTime = now
+            return true
+        }
+        val n = focusedField() ?: return false
+        node = n
+        buffer = readText(n)
+        lastTypeTime = now
+        return true
+    }
+
+    private fun scheduleFlush() {
+        if (flushQueued.compareAndSet(false, true)) {
+            val w = worker
+            if (w != null) w.post(flushRunnable) else flush()
+        }
+    }
+
+    private fun setNodeText(n: AccessibilityNodeInfo, text: String): Boolean {
         val args = Bundle()
         args.putCharSequence(
             AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
-        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        val ok = n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (ok) {
-            pending = text
-            pendingTime = System.currentTimeMillis()
             val sel = Bundle()
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, text.length)
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, text.length)
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
+            n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel)
         }
         return ok
     }
 
+    private fun flush() {
+        flushQueued.set(false)
+        var text: String? = null
+        var n: AccessibilityNodeInfo? = null
+        synchronized(lock) {
+            if (dirty) {
+                dirty = false
+                text = buffer
+                n = node
+            }
+        }
+        val t = text ?: return
+        var ok = false
+        val cached = n
+        if (cached != null) ok = setNodeText(cached, t)
+        if (!ok) {
+            val fresh = focusedField()
+            if (fresh != null) {
+                synchronized(lock) { node = fresh }
+                ok = setNodeText(fresh, t)
+            }
+        }
+        if (!ok) {
+            synchronized(lock) {
+                buffer = null
+                node = null
+            }
+        }
+        val again = synchronized(lock) { dirty }
+        if (again) scheduleFlush()
+    }
+
     fun typeText(add: String): Boolean {
-        val node = focusedField() ?: return false
-        return setNodeText(node, currentText(node) + add)
+        synchronized(lock) {
+            if (!ensureBuffer()) return false
+            buffer = (buffer ?: "") + add
+            dirty = true
+        }
+        scheduleFlush()
+        return true
     }
 
     fun backspace(): Boolean {
-        val node = focusedField() ?: return false
-        val cur = currentText(node)
-        if (cur.isEmpty()) return true
-        return setNodeText(node, cur.dropLast(1))
+        synchronized(lock) {
+            if (!ensureBuffer()) return false
+            val cur = buffer ?: ""
+            if (cur.isEmpty()) return true
+            buffer = cur.dropLast(1)
+            dirty = true
+        }
+        scheduleFlush()
+        return true
     }
 
     fun enter(): Boolean {
-        val node = focusedField() ?: return false
-        pending = null
+        flush()
+        val n = synchronized(lock) { node } ?: focusedField() ?: return false
+        synchronized(lock) {
+            buffer = null
+            node = null
+            dirty = false
+        }
         if (Build.VERSION.SDK_INT >= 30) {
-            return node.performAction(
+            return n.performAction(
                 AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return false
     }
+
+    // ---------- Диагностика ----------
 
     fun dump(): String {
         val sb = StringBuilder("service: подключена, sdk=${Build.VERSION.SDK_INT}, vdId=$vdId\n")
