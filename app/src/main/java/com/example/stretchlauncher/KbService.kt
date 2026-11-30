@@ -6,12 +6,14 @@ import android.os.Build
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 class KbService : AccessibilityService() {
 
     companion object {
         @Volatile var instance: KbService? = null
         @Volatile var onField: (() -> Unit)? = null
+        @Volatile var vdId = -1
     }
 
     private var lastTrigger = 0L
@@ -30,7 +32,7 @@ class KbService : AccessibilityService() {
     override fun onInterrupt() {}
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        if (e.packageName?.toString() != GAME_PACKAGE) return
+        if (e.packageName?.toString() == packageName) return
         if (e.eventType != AccessibilityEvent.TYPE_VIEW_FOCUSED &&
             e.eventType != AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) return
         val isEdit = e.className?.toString()?.contains("EditText") == true ||
@@ -43,31 +45,39 @@ class KbService : AccessibilityService() {
         onField?.invoke()
     }
 
-    private fun scan(n: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
-        if (n == null || depth > 14) return null
+    private fun vdWindows(): List<AccessibilityWindowInfo> {
+        val out = ArrayList<AccessibilityWindowInfo>()
+        if (Build.VERSION.SDK_INT < 30) return out
+        val all = windowsOnAllDisplays
+        for (i in 0 until all.size()) {
+            val d = all.keyAt(i)
+            if (d == 0) continue
+            if (vdId > 0 && d != vdId) continue
+            out.addAll(all.valueAt(i))
+        }
+        return out
+    }
+
+    private fun scan(n: AccessibilityNodeInfo?, depth: Int, cnt: IntArray): AccessibilityNodeInfo? {
+        if (n == null || depth > 14 || cnt[0] > 400) return null
+        cnt[0]++
         if (n.isEditable && n.isFocused) return n
         for (i in 0 until n.childCount) {
-            val r = scan(n.getChild(i), depth + 1)
+            val r = scan(n.getChild(i), depth + 1, cnt)
             if (r != null) return r
         }
         return null
     }
 
     private fun focusedField(): AccessibilityNodeInfo? {
-        if (Build.VERSION.SDK_INT >= 30) {
-            val all = windowsOnAllDisplays
-            for (i in 0 until all.size()) {
-                for (w in all.valueAt(i)) {
-                    val root = w.root ?: continue
-                    if (root.packageName?.toString() != GAME_PACKAGE) continue
-                    val n = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                    if (n != null) return n
-                    val s = scan(root, 0)
-                    if (s != null) return s
-                }
-            }
+        for (w in vdWindows()) {
+            val root = w.root ?: continue
+            val n = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (n != null) return n
+            val s = scan(root, 0, intArrayOf(0))
+            if (s != null) return s
         }
-        return rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return null
     }
 
     fun hasInputFocus(): Boolean {
@@ -121,17 +131,16 @@ class KbService : AccessibilityService() {
     }
 
     fun dump(): String {
-        val sb = StringBuilder("service: подключена, sdk=${Build.VERSION.SDK_INT}\n")
+        val sb = StringBuilder("service: подключена, sdk=${Build.VERSION.SDK_INT}, vdId=$vdId\n")
         if (Build.VERSION.SDK_INT >= 30) {
             val all = windowsOnAllDisplays
-            sb.append("displays: ").append(all.size()).append('\n')
             for (i in 0 until all.size()) {
                 val d = all.keyAt(i)
                 for (w in all.valueAt(i)) {
                     val r = w.root
                     sb.append("d").append(d).append(" ").append(r?.packageName)
                         .append(" type=").append(w.type).append('\n')
-                    if (r?.packageName?.toString() == GAME_PACKAGE) {
+                    if (d != 0) {
                         val cnt = intArrayOf(0)
                         dumpNode(r, 0, sb, cnt)
                     }
