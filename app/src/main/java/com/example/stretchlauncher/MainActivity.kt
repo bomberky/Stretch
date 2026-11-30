@@ -40,6 +40,8 @@ import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuBinderWrapper
 import rikka.shizuku.SystemServiceHelper
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 const val GAME_PACKAGE = "com.grand.launcher"
 
@@ -62,11 +64,20 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var shiftState = 0
     private var lastShiftTap = 0L
     private var lastNoField = 0L
-    private var wasFocus = false
-    private var noFocusCount = 0
     private var autoOpened = false
-    private var tick = 0
-    private val io = Executors.newSingleThreadExecutor()
+    private var batchHas = false
+    private var lastCheck = 0L
+    private var downTime = 0L
+    private var downX = 0f
+    private var downY = 0f
+    private val pendingMove = AtomicReference<MotionEvent?>(null)
+    private val moveQueued = AtomicBoolean(false)
+    private val io = Executors.newSingleThreadExecutor { r ->
+        Thread {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
+            r.run()
+        }
+    }
     private val bg = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
 
@@ -136,19 +147,21 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         surfaceView.setOnTouchListener { v, ev ->
             forwardTouch(v, ev)
-            if (ev.actionMasked == MotionEvent.ACTION_UP) {
-                ui.postDelayed({ tapCheck() }, 350)
-            }
+            trackTap(ev)
             true
         }
         root.post { applyMode() }
-        ui.postDelayed(poller, 1500)
 
         if (!Shizuku.pingBinder()) {
             toast("Запустите Shizuku (беспроводная отладка) и откройте приложение снова")
         } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
             Shizuku.requestPermission(0)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (KbService.instance == null && Shizuku.pingBinder()) enableAccessibility()
     }
         private fun applyMode() {
         val root = surfaceView.parent as View
@@ -183,6 +196,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         virtualDisplay = vd
         displayId = vd?.display?.displayId ?: -1
+        KbService.vdId = displayId
         if (!gameLaunched && displayId > 0) {
             gameLaunched = true
             launchGame()
@@ -387,371 +401,3 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     )
 
     private fun spaceLabel() = if (ruLang) "Русский" else "QWERTY"
-        private fun buildKeyboard() {
-        kbPanel.removeAllViews()
-        when (page) {
-            0 -> buildLetters()
-            1 -> buildSym1()
-            else -> buildSym2()
-        }
-        buildBottomBar()
-    }
-
-    private fun buildLetters() {
-        val rows = if (ruLang) ru else en
-        val digits = "1234567890"
-
-        rowOf(*rows[0].mapIndexed { i, c ->
-            letterKey(c.toString(), if (i < 10) digits[i].toString() else "", 1f)
-        }.toTypedArray())
-
-        if (ruLang) {
-            rowOf(*rows[1].map { letterKey(it.toString(), "", 1f) }.toTypedArray())
-        } else {
-            val list = mutableListOf(K(spacer = true, w = 0.5f))
-            rows[1].forEach { list.add(letterKey(it.toString(), "", 1f)) }
-            list.add(K(spacer = true, w = 0.5f))
-            rowOf(*list.toTypedArray())
-        }
-
-        val sw = if (ruLang) 1.2f else 1.5f
-        val lw = if (ruLang) 0.95f else 1f
-        val third = mutableListOf<K>()
-        third.add(K(
-            icon = if (shiftState == 0) R.drawable.ic_shift else R.drawable.ic_shift_filled,
-            w = sw,
-            special = true,
-            tint = if (shiftState == 2) cLock else 0,
-            onClick = {
-                val now = SystemClock.uptimeMillis()
-                shiftState = if (shiftState == 2) 0
-                else if (shiftState == 1 && now - lastShiftTap < 400) 2
-                else if (shiftState == 1) 0
-                else 1
-                lastShiftTap = now
-                buildKeyboard()
-            }
-        ))
-        rows[2].forEach { third.add(letterKey(it.toString(), "", lw)) }
-        third.add(K(
-            icon = R.drawable.ic_backspace,
-            w = sw,
-            special = true,
-            repeat = true,
-            onClick = { doBackspace() }
-        ))
-        rowOf(*third.toTypedArray())
-
-        rowOf(
-            K(label = "?123", w = 1.5f, special = true, pill = true,
-                onClick = { page = 1; buildKeyboard() }),
-            K(label = ",", special = true, onClick = { typeChar(",") }),
-            K(icon = R.drawable.ic_globe,
-                onClick = { ruLang = !ruLang; shiftState = 0; buildKeyboard() }),
-            K(label = spaceLabel(), w = 4.2f, onClick = { typeChar(" ") }),
-            K(label = ".", special = true, onClick = { typeChar(".") }),
-            enterKey()
-        )
-    }
-
-    private fun symBottomRow() {
-        rowOf(
-            K(label = "ABC", w = 1.5f, special = true, pill = true,
-                onClick = { page = 0; buildKeyboard() }),
-            K(label = ",", special = true, onClick = { typeChar(",") }),
-            K(label = spaceLabel(), w = 5.2f, onClick = { typeChar(" ") }),
-            K(label = ".", special = true, onClick = { typeChar(".") }),
-            enterKey()
-        )
-    }
-
-    private fun buildSym1() {
-        rowOf(*symKeys("1234567890"))
-        rowOf(*symKeys("@#\$_&-+()/"))
-        rowOf(
-            K(label = "=\\<", w = 1.5f, special = true,
-                onClick = { page = 2; buildKeyboard() }),
-            *symKeys("*\"':;!?"),
-            backspaceKey()
-        )
-        symBottomRow()
-    }
-
-    private fun buildSym2() {
-        rowOf(*symKeys("~`|•√π÷×<>"))
-        rowOf(*symKeys("£¢€¥^°={}\\"))
-        rowOf(
-            K(label = "?123", w = 1.5f, special = true,
-                onClick = { page = 1; buildKeyboard() }),
-            *symKeys("%©®™✓[]"),
-            backspaceKey()
-        )
-        symBottomRow()
-    }
-
-    private fun buildBottomBar() {
-        val bar = FrameLayout(this)
-        val chev = ImageView(this)
-        chev.setImageResource(R.drawable.ic_chevron)
-        chev.setPadding(dp(6), dp(4), dp(6), dp(4))
-        chev.setOnClickListener { hideKb() }
-        bar.addView(chev, FrameLayout.LayoutParams(
-            dp(40), dp(28), Gravity.START or Gravity.CENTER_VERTICAL))
-
-        val gl = ImageView(this)
-        gl.setImageResource(R.drawable.ic_globe)
-        gl.setPadding(dp(6), dp(4), dp(6), dp(4))
-        gl.setOnClickListener {
-            ruLang = !ruLang
-            shiftState = 0
-            page = 0
-            buildKeyboard()
-        }
-        bar.addView(gl, FrameLayout.LayoutParams(
-            dp(40), dp(28), Gravity.END or Gravity.CENTER_VERTICAL))
-
-        kbPanel.addView(bar, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(28)))
-    }
-        // ---------- Автооткрытие ----------
-
-    private fun showKb() {
-        kbPanel.visibility = View.VISIBLE
-        autoOpened = true
-    }
-
-    private fun hideKb() {
-        kbPanel.visibility = View.GONE
-        autoOpened = false
-    }
-
-    private val poller = object : Runnable {
-        override fun run() {
-            tick++
-            bg.execute {
-                val s = KbService.instance
-                if (s == null && tick % 15 == 5) enableAccessibility()
-                val has = try { s?.hasInputFocus() ?: false } catch (e: Throwable) { false }
-                runOnUiThread { onFocusState(has) }
-            }
-            ui.postDelayed(this, 600)
-        }
-    }
-
-    private fun onFocusState(has: Boolean) {
-        if (has) {
-            noFocusCount = 0
-            if (!wasFocus) {
-                wasFocus = true
-                showKb()
-            }
-        } else {
-            noFocusCount++
-            if (noFocusCount >= 3) {
-                wasFocus = false
-                if (autoOpened) hideKb()
-            }
-        }
-    }
-
-    private fun tapCheck() {
-        bg.execute {
-            val has = try { KbService.instance?.hasInputFocus() ?: false } catch (e: Throwable) { false }
-            if (has && kbPanel.visibility != View.VISIBLE) {
-                runOnUiThread { showKb() }
-            }
-        }
-    }
-
-    private fun showDiag() {
-        bg.execute {
-            val sb = StringBuilder()
-            sb.append("displayId=").append(displayId).append('\n')
-            try {
-                val p = shellProcess("settings get secure enabled_accessibility_services")
-                sb.append("enabled=").append(p.inputStream.bufferedReader().readText().trim()).append('\n')
-                p.waitFor()
-            } catch (e: Throwable) {
-                sb.append("shell: ").append(e.cause ?: e).append('\n')
-            }
-            val s = KbService.instance
-            if (s == null) sb.append("service: НЕ подключена\n") else sb.append(s.dump())
-            val text = sb.toString()
-            runOnUiThread {
-                val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("diag", text))
-                val tv = TextView(this)
-                tv.text = text
-                tv.textSize = 11f
-                tv.setPadding(32, 32, 32, 32)
-                tv.setTextIsSelectable(true)
-                val sv = ScrollView(this)
-                sv.addView(tv)
-                AlertDialog.Builder(this)
-                    .setTitle("Диагностика (скопировано)")
-                    .setView(sv)
-                    .setPositiveButton("OK", null)
-                    .show()
-            }
-        }
-    }
-
-    // ---------- Ввод ----------
-
-    private fun noField() {
-        val now = System.currentTimeMillis()
-        if (now - lastNoField < 3000) return
-        lastNoField = now
-        val msg = if (KbService.instance == null)
-            "Служба ввода не запущена. Зажмите «Полный экран» для диагностики"
-        else
-            "Поле ввода в игре не найдено. Зажмите «Полный экран» для диагностики"
-        runOnUiThread { toast(msg) }
-    }
-
-    private fun typeChar(ch: String) {
-        io.execute {
-            val ok = KbService.instance?.typeText(ch) ?: false
-            if (!ok && !injectChar(ch)) noField()
-        }
-    }
-
-    private fun injectChar(ch: String): Boolean {
-        return try {
-            val kcm = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-            val evs = kcm.getEvents(ch.toCharArray())
-            if (evs == null) {
-                false
-            } else {
-                evs.forEach { inject(it) }
-                true
-            }
-        } catch (e: Throwable) {
-            false
-        }
-    }
-
-    private fun doBackspace() {
-        io.execute {
-            val ok = KbService.instance?.backspace() ?: false
-            if (!ok) {
-                try { sendKey(KeyEvent.KEYCODE_DEL) } catch (e: Throwable) { noField() }
-            }
-        }
-    }
-
-    private fun doEnter() {
-        io.execute {
-            val ok = KbService.instance?.enter() ?: false
-            if (!ok) {
-                try { sendKey(KeyEvent.KEYCODE_ENTER) } catch (e: Throwable) { noField() }
-            }
-            runOnUiThread { hideKb() }
-        }
-    }
-
-    private fun sendKey(code: Int) {
-        for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-            val now = SystemClock.uptimeMillis()
-            inject(KeyEvent(now, now, action, code, 0))
-        }
-    }
-
-    // ---------- Система ----------
-
-    private fun shellProcess(cmd: String): Process {
-        val m = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java, Array<String>::class.java, String::class.java)
-        m.isAccessible = true
-        return m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
-    }
-
-    private fun enableAccessibility() {
-        if (!Shizuku.pingBinder()) return
-        bg.execute {
-            try {
-                if (KbService.instance != null) return@execute
-                val me = "$packageName/${KbService::class.java.name}"
-                val p1 = shellProcess("settings get secure enabled_accessibility_services")
-                val cur = p1.inputStream.bufferedReader().readText().trim()
-                p1.waitFor()
-                val others = cur.split(":").filter { it.isNotEmpty() && it != "null" && it != me }
-                if (others.isEmpty()) {
-                    shellProcess("settings delete secure enabled_accessibility_services").waitFor()
-                } else {
-                    shellProcess("settings put secure enabled_accessibility_services " +
-                            others.joinToString(":")).waitFor()
-                }
-                Thread.sleep(400)
-                val all = (others + me).joinToString(":")
-                shellProcess("settings put secure enabled_accessibility_services $all").waitFor()
-                shellProcess("settings put secure accessibility_enabled 1").waitFor()
-            } catch (e: Throwable) {
-                runOnUiThread { toast("Не удалось включить службу: ${e.cause ?: e}") }
-            }
-        }
-    }
-
-    private fun launchGame() {
-        val comp = packageManager.getLaunchIntentForPackage(GAME_PACKAGE)
-            ?.component?.flattenToShortString()
-        if (comp == null) {
-            toast("Игра $GAME_PACKAGE не найдена. Проверьте GAME_PACKAGE")
-            return
-        }
-        io.execute {
-            try {
-                shellProcess("am start --display $displayId -n $comp").waitFor()
-            } catch (e: Throwable) {
-                runOnUiThread { toast("Не удалось запустить игру: ${e.message}") }
-            }
-        }
-    }
-
-    private val inputManager: Any by lazy {
-        val binder = ShizukuBinderWrapper(SystemServiceHelper.getSystemService("input"))
-        val stub = Class.forName("android.hardware.input.IInputManager\$Stub")
-        stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)!!
-    }
-
-    private fun inject(ev: InputEvent) {
-        InputEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
-            .invoke(ev, displayId)
-        inputManager.javaClass.getMethod(
-            "injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
-            .invoke(inputManager, ev, 0)
-    }
-
-    private fun forwardTouch(v: View, ev: MotionEvent) {
-        if (displayId <= 0 || v.width == 0) return
-        val matrix = Matrix().apply {
-            setScale(VD_W.toFloat() / v.width, VD_H.toFloat() / v.height)
-        }
-        val copy = MotionEvent.obtain(ev)
-        copy.transform(matrix)
-        io.execute {
-            try {
-                inject(copy)
-            } catch (e: Throwable) {
-                if (!errShown) {
-                    errShown = true
-                    runOnUiThread { toast("Ошибка касаний: ${e.cause ?: e}") }
-                }
-            } finally {
-                copy.recycle()
-            }
-        }
-    }
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-
-    override fun onDestroy() {
-        KbService.onField = null
-        ui.removeCallbacksAndMessages(null)
-        virtualDisplay?.release()
-        io.shutdown()
-        bg.shutdown()
-        super.onDestroy()
-    }
-}
