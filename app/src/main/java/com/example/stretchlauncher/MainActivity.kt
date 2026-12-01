@@ -202,7 +202,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         KbService.vdId = displayId
         if (!gameLaunched && displayId > 0) {
             gameLaunched = true
-            launchGame()
+            if (supportsSecondary()) launchGame() else showUnsupported()
         }
     }
 
@@ -611,6 +611,30 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun supportsSecondary(): Boolean =
+        packageManager.hasSystemFeature("android.software.activities_on_secondary_displays")
+
+    private fun deviceInfo(): String {
+        val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
+        return "Android ${Build.VERSION.RELEASE} (sdk ${Build.VERSION.SDK_INT}), " +
+                "${Build.MANUFACTURER} ${Build.MODEL}\n" +
+                "Приложения на втором экране: ${if (supportsSecondary()) "да" else "НЕТ"}\n" +
+                "Слабое устройство (Go): ${if (am.isLowRamDevice) "да" else "нет"}"
+    }
+
+    private fun showUnsupported() {
+        val info = deviceInfo()
+        runOnUiThread {
+            AlertDialog.Builder(this)
+                .setTitle("Телефон не поддерживает растяжку")
+                .setMessage("Система этого телефона не умеет запускать приложения на втором экране, " +
+                        "поэтому игра откроется обычным способом, без растяжки.\n\n$info")
+                .setPositiveButton("Закрыть", null)
+                .setNegativeButton("Всё равно запустить") { _, _ -> launchGame() }
+                .show()
+        }
+    }
+
     private fun shellOut(cmd: String): String {
         return try {
             val p = shellProcess(cmd)
@@ -627,6 +651,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
         bg.execute {
             val sb = StringBuilder()
             sb.append("displayId=").append(displayId).append('\n')
+            sb.append(deviceInfo()).append('\n')
             sb.append("enabled=").append(
                 shellOut("settings get secure enabled_accessibility_services")).append('\n')
             sb.append(shellOut(
