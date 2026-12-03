@@ -81,6 +81,12 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
     private val bg = Executors.newSingleThreadExecutor()
     private val kbx = Executors.newSingleThreadExecutor()
+    private var vdW = VD_W
+    private var vdH = VD_H
+    private var vdDpi = VD_DPI
+    private var kbAuto = true
+    private val touchMatrix = Matrix()
+    private val prefs by lazy { getSharedPreferences("cfg", MODE_PRIVATE) }
     private val ui = Handler(Looper.getMainLooper())
 
     private val ru = listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю")
@@ -99,6 +105,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         HiddenApiBypass.addHiddenApiExemptions("")
+        loadCfg()
 
         if (Build.VERSION.SDK_INT >= 28) {
             val attrs = window.attributes
@@ -118,7 +125,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this)
-        surfaceView.holder.setFixedSize(VD_W, VD_H)
+        surfaceView.holder.setFixedSize(vdW, vdH)
         surfaceView.holder.addCallback(this)
         root.addView(surfaceView, FrameLayout.LayoutParams(1, 1))
 
@@ -126,7 +133,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             text = "Полный экран"
             alpha = 0.5f
             setOnClickListener { stretched = !stretched; applyMode() }
-            setOnLongClickListener { showDiag(); true }
+            setOnLongClickListener { showMenu(); true }
         }
         root.addView(btn, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -176,7 +183,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             lp.width = w; lp.height = h
         } else {
             lp.height = h
-            lp.width = h * VD_W / VD_H
+            lp.width = h * vdW / vdH
         }
         lp.gravity = Gravity.CENTER
         surfaceView.layoutParams = lp
@@ -195,7 +202,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
                     (1 shl 6)
             toast("Нет доступа к Shizuku: запущен обычный режим")
-            dm.createVirtualDisplay("StretchVD", VD_W, VD_H, VD_DPI, holder.surface, flags)
+            dm.createVirtualDisplay("StretchVD", vdW, vdH, vdDpi, holder.surface, flags)
         }
         virtualDisplay = vd
         displayId = vd?.display?.displayId ?: -1
@@ -248,7 +255,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
             for (flags in sets) {
                 try {
                     val vd = dm.createVirtualDisplay(
-                        "StretchVD", VD_W, VD_H, VD_DPI, surface, flags)
+                        "StretchVD", vdW, vdH, vdDpi, surface, flags)
                     if (vd != null) return vd
                 } catch (e: Throwable) {
                     errors.append(e.cause?.message ?: e.message).append(" | ")
@@ -588,10 +595,10 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun scheduleChecks() {
+        if (!kbAuto) return
         batchHas = false
-        ui.postDelayed({ tapCheck(false) }, 200)
-        ui.postDelayed({ tapCheck(false) }, 600)
-        ui.postDelayed({ tapCheck(true) }, 1200)
+        ui.postDelayed({ tapCheck(false) }, 350)
+        ui.postDelayed({ tapCheck(true) }, 1000)
     }
 
     private fun tapCheck(last: Boolean) {
@@ -607,6 +614,82 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     if (kbPanel.visibility != View.VISIBLE) showKb()
                 }
                 if (last && !batchHas && autoOpened) hideKb()
+            }
+        }
+    }
+
+    private fun loadCfg() {
+        when (prefs.getInt("q", 0)) {
+            1 -> { vdW = 1280; vdH = 960 }
+            2 -> { vdW = 1080; vdH = 810 }
+            3 -> { vdW = 960; vdH = 720 }
+            else -> { vdW = VD_W; vdH = VD_H }
+        }
+        vdDpi = VD_DPI * vdH / VD_H
+        kbAuto = prefs.getBoolean("kbauto", true)
+    }
+
+    private val qNames = arrayOf(
+        "Высокое 1440×1080 (как сейчас)",
+        "Баланс 1280×960",
+        "Быстро 1080×810",
+        "Очень быстро 960×720"
+    )
+
+    private fun showMenu() {
+        val cur = prefs.getInt("q", 0)
+        val items = arrayOf(
+            "Качество: " + qNames[cur].substringBefore(' '),
+            "Умная клавиатура: " + (if (kbAuto) "ВКЛ" else "ВЫКЛ"),
+            "Диагностика"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Настройки")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> pickQuality(cur)
+                    1 -> toggleKbAuto()
+                    2 -> showDiag()
+                }
+            }
+            .show()
+    }
+
+    private fun pickQuality(cur: Int) {
+        AlertDialog.Builder(this)
+            .setTitle("Качество картинки")
+            .setSingleChoiceItems(qNames, cur) { d, which ->
+                prefs.edit().putInt("q", which).apply()
+                d.dismiss()
+                toast("Применится после перезапуска: закройте лаунчер полностью и откройте снова")
+            }
+            .show()
+    }
+
+    private fun toggleKbAuto() {
+        kbAuto = !kbAuto
+        prefs.edit().putBoolean("kbauto", kbAuto).apply()
+        toast(if (kbAuto) "Умная клавиатура включена. Перезапустите лаунчер"
+        else "Умная клавиатура выключена. Перезапустите лаунчер")
+        if (!kbAuto) disableAccessibility()
+    }
+
+    private fun disableAccessibility() {
+        if (!Shizuku.pingBinder()) return
+        bg.execute {
+            try {
+                val me = "$packageName/${KbService::class.java.name}"
+                val p1 = shellProcess("settings get secure enabled_accessibility_services")
+                val cur = p1.inputStream.bufferedReader().readText().trim()
+                p1.waitFor()
+                val others = cur.split(":").filter { it.isNotEmpty() && it != "null" && it != me }
+                if (others.isEmpty()) {
+                    shellProcess("settings delete secure enabled_accessibility_services").waitFor()
+                } else {
+                    shellProcess("settings put secure enabled_accessibility_services " +
+                            others.joinToString(":")).waitFor()
+                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -754,6 +837,7 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun enableAccessibility() {
+        if (!kbAuto) return
         if (!Shizuku.pingBinder()) return
         bg.execute {
             try {
@@ -843,11 +927,9 @@ class MainActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun forwardTouch(v: View, ev: MotionEvent) {
         if (displayId <= 0 || v.width == 0) return
-        val matrix = Matrix().apply {
-            setScale(VD_W.toFloat() / v.width, VD_H.toFloat() / v.height)
-        }
+        touchMatrix.setScale(vdW.toFloat() / v.width, vdH.toFloat() / v.height)
         val copy = MotionEvent.obtain(ev)
-        copy.transform(matrix)
+        copy.transform(touchMatrix)
         if (ev.actionMasked == MotionEvent.ACTION_MOVE) {
             pendingMove.getAndSet(copy)?.recycle()
             if (moveQueued.compareAndSet(false, true)) {

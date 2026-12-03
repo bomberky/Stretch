@@ -80,7 +80,7 @@ class KbService : AccessibilityService() {
     }
 
     private fun scan(n: AccessibilityNodeInfo?, depth: Int, cnt: IntArray): AccessibilityNodeInfo? {
-        if (n == null || depth > 14 || cnt[0] > 400) return null
+        if (n == null || depth > 10 || cnt[0] > 150) return null
         cnt[0]++
         if (n.isEditable && n.isFocused) return n
         for (i in 0 until n.childCount) {
